@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.10.1
 
 - Console: trailing line breaks in `$CONSOLE_PASSWORD` are dropped. A
   password read from a file (`$(cat secret)`, or a supervisor's file
