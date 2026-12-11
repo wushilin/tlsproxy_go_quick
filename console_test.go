@@ -273,8 +273,20 @@ func TestConsoleSettings(t *testing.T) {
 	if c.Domain != "flag.example.com" || c.Port != 8443 || c.ListenerName() != "$console" || c.Cert != "local-ca:ca002" || c.Bind != "127.0.0.1; ::1" {
 		t.Fatalf("flags and environment: %+v", c)
 	}
+	// A trailing line break, as a password read from a file keeps, is not
+	// part of the password; spaces are.
+	for env, want := range map[string]string{"s3cret pass\n": "s3cret pass", "s3cret pass\r\n": "s3cret pass", " pw ": " pw "} {
+		t.Setenv("CONSOLE_PASSWORD", env)
+		if c, err = ConsoleFromSettings(nil); err != nil || !checkPassword(c.PasswordHash, want) {
+			t.Errorf("%q: %v, want %q to sign in", env, err, want)
+		}
+	}
+	t.Setenv("CONSOLE_PASSWORD", "\n")
+	if _, err = ConsoleFromSettings(nil); err == nil || !strings.Contains(err.Error(), "needs a password") {
+		t.Errorf("only a line break: %v", err)
+	}
 	hash := mustHash(t, "pw")
-	t.Setenv("CONSOLE_PASSWORD", hash)
+	t.Setenv("CONSOLE_PASSWORD", hash+"\n")
 	if c, err = ConsoleFromSettings(nil); err != nil || c.PasswordHash != hash {
 		t.Fatalf("a hash is used as it is: %v %v", c, err)
 	}

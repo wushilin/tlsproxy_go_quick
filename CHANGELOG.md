@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Console: trailing line breaks in `$CONSOLE_PASSWORD` are dropped. A
+  password read from a file (`$(cat secret)`, or a supervisor's file
+  reference) kept the file's newline, so the password as typed was always
+  wrong. Spaces are still part of the password.
+
 ## v1.10.0
 
 - A serve entry's reverse proxy can go through a pf-simple tunnel:
