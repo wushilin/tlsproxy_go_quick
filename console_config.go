@@ -104,7 +104,11 @@ const consoleMissing = "the web console needs a password: set $CONSOLE_PASSWORD 
 func ConsoleFromSettings(flags map[string]string) (*ConsoleConfig, error) {
 	c := &ConsoleConfig{Bind: "0.0.0.0", Binds: []string{"0.0.0.0"}, Port: 443, Cert: "auto"}
 	c.Domain = strings.ToLower(strings.TrimSpace(consoleDomainSetting.value(flags)))
-	password := os.Getenv("CONSOLE_PASSWORD")
+	// A password read from a file (echo pw > secret, then $(cat secret) or
+	// a supervisor's file reference) often keeps the file's line break,
+	// which no one can type into the sign-in form. Only trailing line
+	// breaks go: spaces may be part of the password.
+	password := strings.TrimRight(os.Getenv("CONSOLE_PASSWORD"), "\r\n")
 	if password == "" {
 		return nil, fmt.Errorf("%s", consoleMissing)
 	}
