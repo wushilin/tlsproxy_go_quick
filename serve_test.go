@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -633,5 +634,122 @@ func TestServerSignature(t *testing.T) {
 		if hasServer := strings.Contains(b.String(), "\r\nServer: "); hasServer != (sig != "") || sig != "" && !strings.Contains(b.String(), "Server: "+sig+"\r\n") {
 			t.Errorf("%q: redirect response %q", sig, b.String())
 		}
+	}
+}
+
+// A good Basic sign-in gets a session cookie (one per basic_auth) that signs
+// the browser in without the password, for requests that come without it
+// (iOS browsers' WebSocket handshakes, favicons, restored pages). It is not
+// the backend's, and is good only for the basic_auth it was made for.
+func TestServeBasicSessionCookie(t *testing.T) {
+	t.Parallel()
+	ca := newTestCA(t)
+	l, backend := listen(t)
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "auth=%s cookie=%s", r.Header.Get("Authorization"), r.Header.Get("Cookie"))
+	}))
+	p := startProxy(t, "", fmt.Sprintf(`[[host]]
+listener=default
+pattern=www.test
+cert=%[1]s
+service_rule1 = type=reverse_proxy; prefix=/a/; target=http://127.0.0.1:%[2]d; basic_auth=team
+service_rule2 = type=reverse_proxy; prefix=/b/; target=http://127.0.0.1:%[2]d; basic_auth=other
+[[basic_auth]]
+name=team
+user1=username=jack;password_hash=%[3]s
+[[basic_auth]]
+name=other
+user1=username=jack;password_plain=pw
+`, ca.localCA(t), backend, mustHash(t, "pw")))
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("jack:pw"))
+	for _, h2 := range []bool{false, true} {
+		c := serveClient(p, ca, h2)
+		resp, body := httpsGet(t, c, "https://www.test/a/", "Authorization", basic)
+		var got *http.Cookie
+		for _, ck := range resp.Cookies() {
+			if ck.Name == basicSessionCookie(&BasicAuth{Name: "team"}) {
+				got = ck
+			}
+		}
+		if resp.StatusCode != 200 || body != "auth= cookie=" || got == nil {
+			t.Fatalf("sign-in: %d %q cookie %v", resp.StatusCode, body, got)
+		}
+		if !got.Secure || !got.HttpOnly || got.SameSite != http.SameSiteLaxMode || got.Path != "/" || got.MaxAge != 0 || !got.Expires.IsZero() {
+			t.Errorf("cookie should be a Secure HttpOnly Lax session cookie for /: %+v", got)
+		}
+		ours := got.Name + "=" + got.Value
+		// The cookie alone signs in; it and only it is taken out on the way.
+		if resp, body := httpsGet(t, c, "https://www.test/a/ws", "Cookie", ours+"; app=1"); resp.StatusCode != 200 || body != "auth= cookie=app=1" {
+			t.Errorf("with the cookie: %d %q", resp.StatusCode, body)
+		}
+		// Signed in again with the password: no new cookie for the same user.
+		if resp, _ := httpsGet(t, c, "https://www.test/a/", "Authorization", basic, "Cookie", ours); len(resp.Cookies()) != 0 {
+			t.Errorf("a second cookie for the same sign-in: %v", resp.Cookies())
+		}
+		// Not for another basic_auth, nor tampered with, nor a wrong password.
+		if resp, _ := httpsGet(t, c, "https://www.test/b/", "Cookie", ours); resp.StatusCode != 401 {
+			t.Errorf("team's cookie at other's entry: %d", resp.StatusCode)
+		}
+		otherName := basicSessionCookie(&BasicAuth{Name: "other"})
+		if otherName == got.Name {
+			t.Fatal("each basic_auth has a cookie of its own")
+		}
+		if resp, _ := httpsGet(t, c, "https://www.test/b/", "Cookie", otherName+"="+got.Value); resp.StatusCode != 401 {
+			t.Errorf("team's cookie value under other's name: %d", resp.StatusCode)
+		}
+		// Both groups' sessions side by side: each entry takes its own.
+		resp, _ = httpsGet(t, c, "https://www.test/b/", "Authorization", basic, "Cookie", ours)
+		if cs := resp.Cookies(); len(cs) != 1 || cs[0].Name != otherName {
+			t.Fatalf("other's sign-in: %v", cs)
+		} else {
+			both := ours + "; " + otherName + "=" + cs[0].Value
+			for _, path := range []string{"/a/", "/b/"} {
+				if resp, body := httpsGet(t, c, "https://www.test"+path, "Cookie", both); resp.StatusCode != 200 || body != "auth= cookie=" {
+					t.Errorf("%s with both sessions: %d %q", path, resp.StatusCode, body)
+				}
+			}
+		}
+		if resp, _ := httpsGet(t, c, "https://www.test/a/", "Cookie", got.Name+"="+map[bool]string{true: "B", false: "A"}[got.Value[0] == 'A']+got.Value[1:]); resp.StatusCode != 401 {
+			t.Errorf("tampered cookie: %d", resp.StatusCode)
+		}
+		wrong := "Basic " + base64.StdEncoding.EncodeToString([]byte("jack:nope"))
+		if resp, _ := httpsGet(t, c, "https://www.test/a/", "Authorization", wrong, "Cookie", ours); resp.StatusCode != 401 {
+			t.Errorf("a wrong password with a good cookie: %d", resp.StatusCode)
+		}
+	}
+	if !strings.Contains(testLog.String(), "(session cookie) user=jack") {
+		t.Error("the log says a request was signed in by its session cookie")
+	}
+	if !strings.Contains(testLog.String(), "(basic_auth: session cookie from before a restart, or tampered with)") {
+		t.Error("the log says why a cookie was refused")
+	}
+}
+
+// A session ends with the user: a changed password, disabled, expired, removed.
+func TestBasicSessionEnds(t *testing.T) {
+	s := &Server{oidc: newOIDCAuth()}
+	team := func(c credential) *BasicAuth {
+		return &BasicAuth{Name: "team", Users: map[string]credential{"jack": c}}
+	}
+	ba := team(credential{hash: "h1"})
+	rec := httptest.NewRecorder()
+	s.setBasicSession(rec, ba, "jack")
+	req := httptest.NewRequest("GET", "/", nil)
+	req.AddCookie(rec.Result().Cookies()[0])
+	if u, why := s.basicSession(req, ba); u != "jack" {
+		t.Fatalf("good session: %q %q", u, why)
+	}
+	for name, ba := range map[string]*BasicAuth{
+		"password changed": team(credential{hash: "h2"}),
+		"disabled":         team(credential{hash: "h1", disabled: true}),
+		"expired":          team(credential{hash: "h1", expires: time.Now().Add(-time.Second)}),
+		"removed":          {Name: "team", Users: map[string]credential{}},
+	} {
+		if u, why := s.basicSession(req, ba); u != "" || why == "" {
+			t.Errorf("%s: %q %q", name, u, why)
+		}
+	}
+	if u, _ := (&Server{oidc: newOIDCAuth()}).basicSession(req, ba); u != "" {
+		t.Error("a restart's new key ends the session")
 	}
 }

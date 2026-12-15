@@ -101,7 +101,7 @@ var configReference = []sectionDoc{
 		{"identity_secret", "(none)", "reverse_proxy with oidc or basic_auth: a secret, 32+ characters (the console's rule editor makes one). The target also gets X-OIDC-Assertion, a JWT signed with it (HS256, 60 s): iss tlsproxy, aud <domain><prefix>, sub, email, groups, roles, mfa, auth, ip, htm, htu (the path it gets), iat, exp, jti. What a client sends in it is removed on every serve entry."},
 		{"identity_secret_file", "(none)", "Instead of identity_secret: a file holding it, its first line that is not a # comment, read at load; keeps the secret out of the config file and its backups."},
 	}},
-	{"basic_auth", "A list of user groups that serve entries can ask for (basic_auth: <name>). A password a browser sends is checked once and remembered for 5 minutes.", []keyDoc{
+	{"basic_auth", "A list of user groups that serve entries can ask for (basic_auth: <name>). A password a browser sends is checked once and remembered for 5 minutes. A sign-in also gets a session cookie (__Host-tlsproxy-basic-…, one per group, gone when the browser session ends or the proxy restarts) that signs in requests that come without the password, such as iOS browsers' WebSockets; a changed password, or a disabled, expired or removed user, ends it.", []keyDoc{
 		{"name", "(required)", "What basic_auth: in a serve entry names; unique."},
 		{"users", "(at least one)", "A list of {username, password_hash} (argon2id, or pbkdf2-sha256; make one with tlsproxy --hash-password) or {username, password_plain}, each optionally with disabled: true and expires: 2026-12-31 (through that day, UTC) or an RFC 3339 time (default: never)."},
 	}},

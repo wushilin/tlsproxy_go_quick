@@ -18,6 +18,8 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -538,10 +540,19 @@ func (s *Server) serveRequest(w http.ResponseWriter, r *http.Request, sc *served
 	}
 	note := fmt.Sprintf(" via %s", route.Key)
 	if route.auth != nil {
-		user, password, ok := r.BasicAuth()
-		why := "no credentials"
-		if ok {
-			ok, why = s.auth.check(route.auth, user, password)
+		user, password, hasBasic := r.BasicAuth()
+		ok, why := false, "no credentials"
+		cookieUser, cookieWhy := s.basicSession(r, route.auth)
+		switch {
+		case hasBasic:
+			if ok, why = s.auth.check(route.auth, user, password); ok && cookieUser != user {
+				s.setBasicSession(w, route.auth, user)
+			}
+		case cookieUser != "":
+			user, ok = cookieUser, true
+			note += " (session cookie)"
+		case cookieWhy != "":
+			why = cookieWhy
 		}
 		if !ok {
 			w.Header().Set("WWW-Authenticate", `Basic realm="`+strings.ReplaceAll(rule.Source, `"`, "")+`", charset="UTF-8"`)
@@ -549,6 +560,7 @@ func (s *Server) serveRequest(w http.ResponseWriter, r *http.Request, sc *served
 			return note + " (basic_auth: " + why + ")"
 		}
 		r.Header.Del("Authorization") // the password stays here: it is not the backend's
+		stripProxyCookies(r)
 		note += " user=" + user
 		r = r.WithContext(context.WithValue(r.Context(), oidcUserKey{}, &oidcIdentity{User: user}))
 	}
@@ -557,7 +569,7 @@ func (s *Server) serveRequest(w http.ResponseWriter, r *http.Request, sc *served
 		if id == nil {
 			return note + " (oidc: " + why + ")"
 		}
-		stripOIDCCookies(r)
+		stripProxyCookies(r)
 		note += " user=" + id.User
 		r = r.WithContext(context.WithValue(r.Context(), oidcUserKey{}, id))
 	}
@@ -889,14 +901,9 @@ func newAuthChecker() *authChecker {
 // log (the client is told nothing more than 401). A disabled or expired user
 // is refused before any hash is worked out.
 func (a *authChecker) check(ba *BasicAuth, user, password string) (bool, string) {
-	cred, ok := ba.Users[user]
-	switch {
-	case !ok:
-		return false, fmt.Sprintf("no user %q", user)
-	case cred.disabled:
-		return false, fmt.Sprintf("user %q is disabled", user)
-	case !cred.expires.IsZero() && !time.Now().Before(cred.expires):
-		return false, fmt.Sprintf("user %q expired on %s", user, cred.expires.UTC().Format(time.RFC3339))
+	cred, why := usableUser(ba, user)
+	if why != "" {
+		return false, why
 	}
 	if cred.hash == "" {
 		if subtle.ConstantTimeCompare([]byte(cred.plain), []byte(password)) == 1 {
@@ -925,4 +932,76 @@ func (a *authChecker) check(ba *BasicAuth, user, password string) (bool, string)
 	a.good[key] = now.Add(authRemember)
 	a.mu.Unlock()
 	return true, ""
+}
+
+// usableUser is user's credential, or why user may not sign in at all.
+func usableUser(ba *BasicAuth, user string) (credential, string) {
+	cred, ok := ba.Users[user]
+	switch {
+	case !ok:
+		return cred, fmt.Sprintf("no user %q", user)
+	case cred.disabled:
+		return cred, fmt.Sprintf("user %q is disabled", user)
+	case !cred.expires.IsZero() && !time.Now().Before(cred.expires):
+		return cred, fmt.Sprintf("user %q expired on %s", user, cred.expires.UTC().Format(time.RFC3339))
+	}
+	return cred, ""
+}
+
+// basicSessionCookie keeps a basic_auth sign-in for the browser session, as the
+// browser keeps the password: it has no Max-Age. Some browsers (Chrome and
+// Safari on iOS among them) do not send a remembered password on every
+// request: not on a WebSocket's handshake, a favicon, or a page put back
+// after the app was in the background. They do send cookies, so with this
+// they are not asked for the password again. It is encrypted with the
+// process's cookie key (a restart signs browsers in again), and good only
+// for the basic_auth it was made for and the user's password at the time:
+// a changed password, a removed, disabled or expired user ends it.
+// One per basic_auth (named like the OIDC sessions', by a hash of the
+// name), so serve entries of different groups on one host each keep theirs.
+func basicSessionCookie(ba *BasicAuth) string {
+	h := sha256.Sum256([]byte(ba.Name))
+	return basicCookiePrefix + hex.EncodeToString(h[:6])
+}
+
+const basicCookiePrefix = "__Host-tlsproxy-basic-"
+
+type basicSessionValue struct {
+	User string `json:"u"`
+	Cred string `json:"c"` // credKey of the user's password when it was made
+}
+
+// credKey stands for a user's password in a cookie, so a change of it
+// ends the user's sessions.
+func credKey(c credential) string {
+	h := sha256.Sum256([]byte(c.hash + "\x00" + c.plain))
+	return base64.RawURLEncoding.EncodeToString(h[:12])
+}
+
+// basicSession is the user r's session cookie for ba signs in; "" and why
+// not when it has one that is no good, "" and "" when it has none.
+func (s *Server) basicSession(r *http.Request, ba *BasicAuth) (user, why string) {
+	c, err := r.Cookie(basicSessionCookie(ba))
+	if err != nil {
+		return "", ""
+	}
+	var v basicSessionValue
+	if !s.oidc.open("basic_auth", ba.Name, c.Value, &v) {
+		return "", "session cookie from before a restart, or tampered with"
+	}
+	cred, why := usableUser(ba, v.User)
+	if why != "" {
+		return "", "session cookie: " + why
+	}
+	if subtle.ConstantTimeCompare([]byte(credKey(cred)), []byte(v.Cred)) != 1 {
+		return "", fmt.Sprintf("session cookie: the password of %q has changed", v.User)
+	}
+	return v.User, ""
+}
+
+// setBasicSession gives the browser a session cookie for user of ba.
+func (s *Server) setBasicSession(w http.ResponseWriter, ba *BasicAuth, user string) {
+	cred, _ := usableUser(ba, user)
+	http.SetCookie(w, &http.Cookie{Name: basicSessionCookie(ba), Value: s.oidc.seal("basic_auth", ba.Name, basicSessionValue{User: user, Cred: credKey(cred)}),
+		Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }

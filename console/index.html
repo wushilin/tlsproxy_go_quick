@@ -142,7 +142,7 @@
         </div>
         <div class="ca-list" id="auth-groups"></div>
       </div>
-      <p class="page-note">A serve entry asks for a user of one of these groups with <code>basic_auth: &lt;group&gt;</code> (choose it in the rule editor). A password typed here is hashed in the proxy (argon2id) before it is written to the config file; it is never shown again. A browser that signed in is remembered for 5 minutes, so a new password applies within that time. Each change is saved like any other edit: checked first, the previous file kept as a backup, applied at once.</p>
+      <p class="page-note">A serve entry asks for a user of one of these groups with <code>basic_auth: &lt;group&gt;</code> (choose it in the rule editor). A password typed here is hashed in the proxy (argon2id) before it is written to the config file; it is never shown again. A browser that signed in also gets a cookie for its session; changing a user's password, or disabling or removing the user, ends that session. Each change is saved like any other edit: checked first, the previous file kept as a backup, applied at once.</p>
 
       <div class="panel">
         <div class="panel-head">
