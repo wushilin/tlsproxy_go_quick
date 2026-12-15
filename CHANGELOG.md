@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.11.0
 
 - `basic_auth`: a sign-in gets a session cookie,
   `__Host-tlsproxy-basic-<hash>`, one per group, and a request without the
