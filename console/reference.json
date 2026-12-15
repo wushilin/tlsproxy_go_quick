@@ -381,7 +381,7 @@
   },
   {
     "section": "basic_auth",
-    "about": "A list of user groups that serve entries can ask for (basic_auth: \u003cname\u003e). A password a browser sends is checked once and remembered for 5 minutes.",
+    "about": "A list of user groups that serve entries can ask for (basic_auth: \u003cname\u003e). A password a browser sends is checked once and remembered for 5 minutes. A sign-in also gets a session cookie (__Host-tlsproxy-basic-…, one per group, gone when the browser session ends or the proxy restarts) that signs in requests that come without the password, such as iOS browsers' WebSockets; a changed password, or a disabled, expired or removed user, ends it.",
     "keys": [
       {
         "key": "name",

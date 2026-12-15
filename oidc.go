@@ -458,13 +458,14 @@ func (a *oidcAuth) session(r *http.Request, p *OIDCProvider) *oidcIdentity {
 	return &id
 }
 
-// stripOIDCCookies takes the proxy's own cookies out of a request before it
-// goes on: they are not the backend's.
-func stripOIDCCookies(r *http.Request) {
+// stripProxyCookies takes the proxy's own cookies (OIDC and basic_auth
+// sessions) out of a request before it goes on: they are not the
+// backend's.
+func stripProxyCookies(r *http.Request) {
 	cookies := r.Cookies()
 	keep := cookies[:0]
 	for _, c := range cookies {
-		if !strings.HasPrefix(c.Name, "__Host-tlsproxy-oidc-") {
+		if !strings.HasPrefix(c.Name, "__Host-tlsproxy-oidc-") && !strings.HasPrefix(c.Name, basicCookiePrefix) {
 			keep = append(keep, c)
 		}
 	}

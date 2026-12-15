@@ -590,8 +590,20 @@ basic_auth:
   wrong password, disabled, expired); the client only gets `401`. A browser
   sends the password with every request, so one that
   matched is remembered (in memory) for 5 minutes, and at most two hashes are
-  worked out at once. The same name twice, or the same user twice in an
-  item, is a load error; an item no serve entry uses is a warning.
+  worked out at once. A sign-in also gets a session cookie,
+  `__Host-tlsproxy-basic-<hash of the group's name>` (one per group, so
+  entries of different groups on one host each keep their own; `Secure`,
+  `HttpOnly`, `SameSite=Lax`, no `Max-Age`), and a request that comes
+  without the password is signed in by it. Some browsers, Chrome and Safari
+  on iOS among them, leave the password off a WebSocket's handshake, a
+  favicon, or a page restored after the app was in the background, and
+  would ask for it again; they send the cookie. It is encrypted with a key
+  the process makes at start, so a restart ends it, and it ends when the
+  user's password changes or the user is disabled, expires or is removed.
+  A request with a password is checked by the password. The cookie is taken
+  out before the request goes on. The same name twice, or the same user
+  twice in an item, is a load error; an item no serve entry uses is a
+  warning.
 - **In the console**, the rule editor's *Serve it here* takes the serve
   entries as rows of a form, checked as you type, and saves them as the
   rule's `serve` list; a row's basic auth group or OIDC provider (with the

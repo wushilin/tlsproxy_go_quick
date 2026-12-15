@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- `basic_auth`: a sign-in gets a session cookie,
+  `__Host-tlsproxy-basic-<hash>`, one per group, and a request without the
+  password is signed in by it. Chrome and Safari on iOS leave the password
+  off WebSocket handshakes, favicons and pages restored after the app was in
+  the background, so they asked for it again and again (a WebSocket demo
+  behind basic_auth did on every visit). The cookie lasts for the browser
+  session, ends at a restart of the proxy, with a changed password, or when
+  the user is disabled, expires or is removed, and is not passed to the
+  backend.
+
 ## v1.10.1
 
 - Console: trailing line breaks in `$CONSOLE_PASSWORD` are dropped. A
